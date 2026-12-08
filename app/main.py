@@ -200,6 +200,13 @@ def init_session_state() -> None:
     for key, value in defaults.items():
         if key not in st.session_state:
             st.session_state[key] = value
+    legacy_page_names = {
+        "Auto Monitor": "Tự động giám sát",
+        "Trung tâm case": "Trung tâm xử lý email",
+    }
+    current_page = st.session_state.get("active_page")
+    if current_page in legacy_page_names:
+        st.session_state.active_page = legacy_page_names[current_page]
 
 
 def save_env_values(values: Dict[str, str]) -> None:
@@ -346,7 +353,7 @@ def run_monitor_once(min_score: float) -> tuple[int, int]:
 def auto_monitor_tick() -> None:
     """Poll Auto Monitor without reloading the browser or resetting page state."""
     if (
-        st.session_state.get("active_page") != "Auto Monitor"
+        st.session_state.get("active_page") != "Tự động giám sát"
         or not st.session_state.get("monitor_running", False)
     ):
         return
@@ -383,14 +390,14 @@ with st.sidebar:
     pages = [
         "Dashboard",
         "Phân tích email",
-        "Trung tâm case",
-        "Auto Monitor",
-        "Đánh giá mô hình",
+        "Tự động giám sát",
+        "Trung tâm xử lý email",
         "Cấu hình model",
-        "Multi-Agent Pipeline",
         "Cấu hình LLM",
         "Cấu hình Gmail",
         "Cấu hình Telegram",
+        "Đánh giá mô hình",
+        "Multi-Agent Pipeline",
     ]
     for page in pages:
         is_active = st.session_state.active_page == page
@@ -408,18 +415,18 @@ llm_api_key = st.session_state.llm_api_key_value
 active_page = st.session_state.active_page
 provider_names = {"google_gemini": "Google Gemini"}
 llm_provider_name = provider_names.get(st.session_state.llm_provider_value, st.session_state.llm_provider_value)
-monitor_status = "Running" if st.session_state.monitor_running else "Paused"
+monitor_status = "Đang chạy" if st.session_state.monitor_running else "Đã tạm dừng"
 monitor_dot_class = "is-active" if st.session_state.monitor_running else ""
 page_headings = {
     "Dashboard": ("Dashboard tổng quan", "Tổng quan đề tài, mô hình triển khai và kết quả benchmark."),
     "Phân tích email": ("Phân tích email", "Kiểm tra email, bằng chứng rủi ro và trao đổi với analyst AI."),
-    "Trung tâm case": ("Trung tâm case", "Tìm kiếm kết quả phân tích và ghi nhận rà soát của người dùng."),
-    "Auto Monitor": ("Auto Monitor", "Theo dõi hộp thư Gmail và quản lý cảnh báo tự động."),
+    "Trung tâm xử lý email": ("Trung tâm xử lý email", "Tìm kiếm kết quả phân tích và ghi nhận rà soát của người dùng."),
+    "Tự động giám sát": ("Tự động giám sát", "Theo dõi hộp thư Gmail và quản lý cảnh báo tự động."),
     "Đánh giá mô hình": ("Đánh giá mô hình", "So sánh các chỉ số trên tập dữ liệu kiểm tra."),
-    "Cấu hình model": ("Cấu hình model", "Chọn model ML dùng cho phân tích email và Auto Monitor."),
+    "Cấu hình model": ("Cấu hình model", "Chọn model ML dùng cho phân tích email và giám sát tự động."),
     "Multi-Agent Pipeline": ("Multi-Agent Pipeline", "Luồng xử lý email từ bước parse đến cảnh báo SecOps."),
     "Cấu hình LLM": ("Cấu hình LLM", "Quản lý nhà cung cấp, model và API key dùng cho phân tích email."),
-    "Cấu hình Gmail": ("Cấu hình Gmail", "Nhập tài khoản và App Password để Auto Monitor đọc hộp thư."),
+    "Cấu hình Gmail": ("Cấu hình Gmail", "Nhập tài khoản và App Password để giám sát tự động đọc hộp thư."),
     "Cấu hình Telegram": ("Cấu hình Telegram", "Thiết lập Bot Token và Chat ID để nhận cảnh báo."),
 }
 page_title, page_description = page_headings.get(active_page, page_headings["Dashboard"])
@@ -446,7 +453,7 @@ st.markdown(
             <div class="app-title">{page_title}</div>
             <div class="app-subtitle">{page_description}</div>
         </div>
-        <div class="live-pill"><span class="live-dot {monitor_dot_class}">●</span>Auto Monitor {monitor_status}</div>
+        <div class="live-pill"><span class="live-dot {monitor_dot_class}">●</span>Giám sát tự động {monitor_status}</div>
     </div>
     """,
     unsafe_allow_html=True,
@@ -661,11 +668,11 @@ elif active_page == "Phân tích email":
                 st.markdown(answer)
             st.session_state.messages.append({"role": "assistant", "content": answer})
             st.rerun()
-elif active_page == "Trung tâm case":
+elif active_page == "Trung tâm xử lý email":
     st.caption("Phản hồi rà soát được lưu để theo dõi; hệ thống chưa tự động dùng phản hồi để huấn luyện lại model.")
     cases = load_cases()
     if not cases:
-        st.info("Chưa có case. Hãy phân tích email thủ công hoặc chạy Auto Monitor để tạo dữ liệu.")
+        st.info("Chưa có dữ liệu. Hãy phân tích email thủ công hoặc bật Tự động giám sát để tạo case.")
     else:
         total_col, risk_col, open_col = st.columns(3)
         total_col.metric("Tổng case", len(cases))
@@ -674,7 +681,7 @@ elif active_page == "Trung tâm case":
 
         filter_cols = st.columns([1, 1, 1, 1.5])
         with filter_cols[0]:
-            origin_filter = st.selectbox("Nguồn", ["Tất cả", "Phân tích thủ công", "Auto Monitor"])
+            origin_filter = st.selectbox("Nguồn", ["Tất cả", "Phân tích thủ công", "Tự động giám sát"])
         with filter_cols[1]:
             verdict_filter = st.selectbox("Kết luận", ["Tất cả", "Phishing", "Email hợp lệ"])
         with filter_cols[2]:
@@ -684,7 +691,8 @@ elif active_page == "Trung tâm case":
 
         filtered_cases = cases
         if origin_filter != "Tất cả":
-            filtered_cases = [c for c in filtered_cases if c.get("origin") == origin_filter]
+            origin_value = "Auto Monitor" if origin_filter == "Tự động giám sát" else origin_filter
+            filtered_cases = [c for c in filtered_cases if c.get("origin") == origin_value]
         if verdict_filter == "Phishing":
             filtered_cases = [c for c in filtered_cases if float(c.get("score", 0) or 0) >= 60]
         elif verdict_filter == "Email hợp lệ":
@@ -703,7 +711,7 @@ elif active_page == "Trung tâm case":
         st.dataframe([
             {
                 "Thời gian": str(c.get("timestamp", ""))[:19],
-                "Nguồn": c.get("origin", ""),
+                "Nguồn": "Tự động giám sát" if c.get("origin") == "Auto Monitor" else c.get("origin", ""),
                 "Tiêu đề": c.get("subject", ""),
                 "Người gửi": c.get("sender", ""),
                 "Điểm": f"{float(c.get('score', 0) or 0):.2f}%",
@@ -759,7 +767,7 @@ elif active_page == "Trung tâm case":
         else:
             st.info("Không có case khớp các bộ lọc hiện tại.")
 
-elif active_page == "Auto Monitor":
+elif active_page == "Tự động giám sát":
     st.subheader("Theo dõi email tự động")
     st.caption(
         "Theo dõi email mới qua Gmail IMAP; thư đã có trong Inbox trước mốc khởi tạo "
@@ -957,7 +965,7 @@ elif active_page == "Đánh giá mô hình":
 
 elif active_page == "Cấu hình model":
     st.markdown('<div class="section-kicker">MODEL LIBRARY · RUNTIME SELECTION</div>', unsafe_allow_html=True)
-    st.write("Chọn model ML mà ứng dụng và Auto Monitor sẽ dùng. Các lựa chọn bên dưới chỉ gồm những artifact đã được lưu.")
+    st.write("Chọn model ML mà ứng dụng và tính năng giám sát tự động sẽ dùng. Các lựa chọn bên dưới chỉ gồm những artifact đã được lưu.")
     available_models = get_available_models()
     active_model_key = get_active_model_key()
     model_descriptions = {
@@ -989,7 +997,7 @@ elif active_page == "Cấu hình model":
                             set_active_model_key(model_key)
                             st.toast(f"Đã chuyển sang {model_label}")
                             st.rerun()
-        st.caption("Thay đổi được lưu vào `config/active_model.json` và áp dụng ngay cho phân tích email cùng Auto Monitor.")
+        st.caption("Thay đổi được lưu vào `config/active_model.json` và áp dụng ngay cho phân tích email cùng giám sát tự động.")
 
 elif active_page == "Multi-Agent Pipeline":
     st.markdown('<div class="section-kicker">Processing workflow</div>', unsafe_allow_html=True)
@@ -1074,7 +1082,7 @@ elif active_page == "Cấu hình LLM":
 elif active_page == "Cấu hình Gmail":
     st.markdown('<div class="section-kicker">Gmail IMAP connection</div>', unsafe_allow_html=True)
     st.markdown(
-        "Nhập Gmail và **App Password** dùng riêng cho Auto Monitor. "
+        "Nhập Gmail và **App Password** dùng riêng cho tính năng giám sát tự động. "
         "Thông tin sẽ được ghi vào `.env`, không đưa vào Git."
     )
     if "gmail_address_input" not in st.session_state:
@@ -1102,7 +1110,7 @@ elif active_page == "Cấu hình Gmail":
     if st.session_state.gmail_address_value and st.session_state.gmail_app_password_value:
         st.success(f"Gmail đã được cấu hình: **{st.session_state.gmail_address_value}**")
     else:
-        st.warning("Chưa cấu hình đầy đủ Gmail. Cần địa chỉ Gmail và App Password để dùng Auto Monitor.")
+        st.warning("Chưa cấu hình đầy đủ Gmail. Cần địa chỉ Gmail và App Password để dùng tính năng giám sát tự động.")
 
 elif active_page == "Cấu hình Telegram":
     st.markdown('<div class="section-kicker">Telegram alert delivery</div>', unsafe_allow_html=True)

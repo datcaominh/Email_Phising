@@ -34,6 +34,7 @@ if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
 from app.orchestrator import continue_chat, read_pi_markdown, run_pipeline
 from app.email_fetcher import fetch_and_analyze
 from app.ml_engine import get_active_model_key, get_available_models, MODEL_LABELS, set_active_model_key
+from app.case_store import REVIEW_STATUSES, delete_cases_by_origin, load_cases, save_case, update_case_review
 
 st.set_page_config(
     page_title="Hybrid Phishing Analyzer",
@@ -222,6 +223,52 @@ def show_risk(score: float) -> None:
     )
 
 
+def render_evidence_panel(email_data: Dict[str, Any], ml_result: Dict[str, Any]) -> None:
+    """Show observed risk inputs without claiming model-level explanations."""
+    signals = ml_result.get("signals") or {}
+    heuristic = signals.get("heuristic_signals") or signals
+    model_score = signals.get("model_score")
+    final_score = float(ml_result.get("score", 0) or 0)
+    heuristic_score = signals.get("heuristic_score", heuristic.get("score"))
+    if heuristic_score is None and ml_result.get("source") == "heuristic_fallback":
+        heuristic_score = final_score
+    score_cols = st.columns(3)
+    for col, label, value in zip(
+        score_cols,
+        ("Điểm model", "Điểm heuristic", "Điểm cuối"),
+        (model_score, heuristic_score, final_score),
+    ):
+        with col:
+            st.metric(label, f"{float(value):.2f}%" if value is not None else "Không có")
+
+    urls = email_data.get("urls") or []
+    attachments = email_data.get("attachments") or []
+    keywords = heuristic.get("matched_keywords") or []
+    evidence_rows = [
+        {"Dấu hiệu": "URL trong email", "Quan sát": len(urls), "Chi tiết": ", ".join(map(str, urls[:3])) or "Không phát hiện"},
+        {"Dấu hiệu": "URL đáng ngờ", "Quan sát": heuristic.get("suspicious_url_count", 0), "Chi tiết": "Theo bộ kiểm tra heuristic"},
+        {"Dấu hiệu": "Từ khóa cảnh báo", "Quan sát": len(keywords), "Chi tiết": ", ".join(map(str, keywords[:8])) or "Không phát hiện"},
+        {"Dấu hiệu": "Tệp đính kèm", "Quan sát": len(attachments), "Chi tiết": ", ".join(map(str, attachments[:5])) or "Không phát hiện"},
+    ]
+    with st.expander("Bằng chứng và cách hình thành điểm rủi ro", expanded=True):
+        st.caption(f"Nguồn: {ml_result.get('source', 'Không rõ')} · Ngưỡng kết luận: 60%")
+        st.dataframe(evidence_rows, use_container_width=True, hide_index=True)
+        if signals.get("trusted_sender_override"):
+            override = signals["trusted_sender_override"]
+            st.info(
+                f"Người gửi khớp danh sách trusted: {override.get('matched_sender')}. "
+                f"Điểm trước chính sách {override.get('original_score', '—')}%; "
+                f"điểm sau chính sách {override.get('policy_score', '—')}%."
+            )
+        if signals.get("low_information_override"):
+            st.info(
+                f"Nội dung ít thông tin ({signals.get('content_token_count', 0)} từ), "
+                "không có URL, từ khóa cảnh báo hoặc tệp đính kèm; điểm cuối dùng heuristic "
+                "để tránh kết luận chỉ từ điểm model."
+            )
+        st.caption("Các dấu hiệu được quan sát trong email; đây không phải lời giải thích trọng số nội bộ của mọi loại model.")
+
+
 def render_pipeline_logs(result: Dict[str, Any]) -> None:
     logs = result.get("pipeline_logs") or []
     if not logs:
@@ -275,7 +322,9 @@ def run_monitor_once(min_score: float) -> tuple[int, int]:
     for r in results:
         email_data = r["email_data"]
         ml_result = r["ml_result"]
+        case_id = save_case(email_data, ml_result, origin="Auto Monitor", notified=r.get("notified", False))
         append_monitor_history({
+            "case_id": case_id,
             "timestamp": datetime.now().isoformat(),
             "subject": email_data.get("subject", "")[:80],
             "sender": email_data.get("sender", ""),
@@ -285,6 +334,7 @@ def run_monitor_once(min_score: float) -> tuple[int, int]:
             "case_details": {
                 "date": email_data.get("date", ""),
                 "urls": email_data.get("urls", []),
+                "attachments": email_data.get("attachments", []),
                 "source": ml_result.get("source", ""),
                 "signals": ml_result.get("signals", {}),
             },
@@ -333,6 +383,7 @@ with st.sidebar:
     pages = [
         "Dashboard",
         "Phân tích email",
+        "Trung tâm case",
         "Auto Monitor",
         "Đánh giá mô hình",
         "Cấu hình model",
@@ -362,6 +413,7 @@ monitor_dot_class = "is-active" if st.session_state.monitor_running else ""
 page_headings = {
     "Dashboard": ("Dashboard tổng quan", "Tổng quan đề tài, mô hình triển khai và kết quả benchmark."),
     "Phân tích email": ("Phân tích email", "Kiểm tra email, bằng chứng rủi ro và trao đổi với analyst AI."),
+    "Trung tâm case": ("Trung tâm case", "Tìm kiếm kết quả phân tích và ghi nhận rà soát của người dùng."),
     "Auto Monitor": ("Auto Monitor", "Theo dõi hộp thư Gmail và quản lý cảnh báo tự động."),
     "Đánh giá mô hình": ("Đánh giá mô hình", "So sánh các chỉ số trên tập dữ liệu kiểm tra."),
     "Cấu hình model": ("Cấu hình model", "Chọn model ML dùng cho phân tích email và Auto Monitor."),
@@ -526,6 +578,9 @@ elif active_page == "Phân tích email":
             else:
                 with st.spinner("Dang chay Parse -> ML -> LLM -> Alert..."):
                     result = run_pipeline(uploaded_file, api_key=llm_api_key, model_name=llm_model)
+                result["case_id"] = save_case(
+                    result["email_data"], result["ml_result"], origin="Phân tích thủ công"
+                )
                 st.session_state.pipeline_result = result
                 st.session_state.messages = [{"role": "assistant", "content": result["llm_analysis"]}]
                 st.success("Pipeline da hoan tat.")
@@ -537,6 +592,7 @@ elif active_page == "Phân tích email":
             ml_result = result["ml_result"]
             show_risk(float(ml_result.get("score", 0)))
             st.caption(f"Nguồn chấm điểm: {ml_result.get('source')} · Ngưỡng kết luận: 60%")
+            render_evidence_panel(email_data, ml_result)
 
             sender_text = escape(str(email_data.get("sender", "Không rõ")))
             date_text = escape(str(email_data.get("date", "Không rõ")))
@@ -605,6 +661,104 @@ elif active_page == "Phân tích email":
                 st.markdown(answer)
             st.session_state.messages.append({"role": "assistant", "content": answer})
             st.rerun()
+elif active_page == "Trung tâm case":
+    st.caption("Phản hồi rà soát được lưu để theo dõi; hệ thống chưa tự động dùng phản hồi để huấn luyện lại model.")
+    cases = load_cases()
+    if not cases:
+        st.info("Chưa có case. Hãy phân tích email thủ công hoặc chạy Auto Monitor để tạo dữ liệu.")
+    else:
+        total_col, risk_col, open_col = st.columns(3)
+        total_col.metric("Tổng case", len(cases))
+        risk_col.metric("Kết luận phishing", sum(float(c.get("score", 0) or 0) >= 60 for c in cases))
+        open_col.metric("Chưa rà soát", sum(c.get("review_status", "Chưa rà soát") == "Chưa rà soát" for c in cases))
+
+        filter_cols = st.columns([1, 1, 1, 1.5])
+        with filter_cols[0]:
+            origin_filter = st.selectbox("Nguồn", ["Tất cả", "Phân tích thủ công", "Auto Monitor"])
+        with filter_cols[1]:
+            verdict_filter = st.selectbox("Kết luận", ["Tất cả", "Phishing", "Email hợp lệ"])
+        with filter_cols[2]:
+            review_filter = st.selectbox("Rà soát", ["Tất cả", *REVIEW_STATUSES])
+        with filter_cols[3]:
+            search_query = st.text_input("Tìm người gửi hoặc tiêu đề", placeholder="Nhập từ khóa")
+
+        filtered_cases = cases
+        if origin_filter != "Tất cả":
+            filtered_cases = [c for c in filtered_cases if c.get("origin") == origin_filter]
+        if verdict_filter == "Phishing":
+            filtered_cases = [c for c in filtered_cases if float(c.get("score", 0) or 0) >= 60]
+        elif verdict_filter == "Email hợp lệ":
+            filtered_cases = [c for c in filtered_cases if float(c.get("score", 0) or 0) < 60]
+        if review_filter != "Tất cả":
+            filtered_cases = [c for c in filtered_cases if c.get("review_status", "Chưa rà soát") == review_filter]
+        if search_query.strip():
+            query = search_query.strip().casefold()
+            filtered_cases = [
+                c for c in filtered_cases
+                if query in str(c.get("sender", "")).casefold()
+                or query in str(c.get("subject", "")).casefold()
+            ]
+
+        st.subheader("Danh sách email đã phân tích")
+        st.dataframe([
+            {
+                "Thời gian": str(c.get("timestamp", ""))[:19],
+                "Nguồn": c.get("origin", ""),
+                "Tiêu đề": c.get("subject", ""),
+                "Người gửi": c.get("sender", ""),
+                "Điểm": f"{float(c.get('score', 0) or 0):.2f}%",
+                "Kết luận": "Phishing" if float(c.get("score", 0) or 0) >= 60 else "Email hợp lệ",
+                "Rà soát": c.get("review_status", "Chưa rà soát"),
+            }
+            for c in filtered_cases
+        ], use_container_width=True, hide_index=True)
+
+        if filtered_cases:
+            by_id = {str(c.get("case_id")): c for c in filtered_cases}
+            chosen_id = st.selectbox(
+                "Mở case",
+                list(by_id),
+                format_func=lambda case_id: (
+                    f"{by_id[case_id].get('subject') or '(Không tiêu đề)'} · "
+                    f"{by_id[case_id].get('sender') or 'Không rõ người gửi'} · "
+                    f"{float(by_id[case_id].get('score', 0) or 0):.2f}%"
+                ),
+            )
+            chosen = by_id[chosen_id]
+            st.divider()
+            st.subheader("Chi tiết và rà soát case")
+            st.write(f"**Nguồn:** {chosen.get('origin')} · **Thời gian:** {chosen.get('timestamp')}")
+            st.write(f"**Người gửi:** {chosen.get('sender') or 'Không rõ'}")
+            st.write(f"**Tiêu đề:** {chosen.get('subject') or '(Không tiêu đề)'}")
+            detail_email = {"urls": chosen.get("urls", []), "attachments": chosen.get("attachments", [])}
+            detail_ml = {
+                "score": chosen.get("score", 0),
+                "source": chosen.get("source", ""),
+                "signals": chosen.get("signals", {}),
+            }
+            render_evidence_panel(detail_email, detail_ml)
+
+            current_status = chosen.get("review_status", "Chưa rà soát")
+            status_index = REVIEW_STATUSES.index(current_status) if current_status in REVIEW_STATUSES else 0
+            status_col, note_col = st.columns([1, 2])
+            with status_col:
+                review_status = st.selectbox(
+                    "Kết quả rà soát", REVIEW_STATUSES, index=status_index,
+                    key=f"case_status_{chosen_id}",
+                )
+            with note_col:
+                analyst_note = st.text_area(
+                    "Ghi chú analyst", value=chosen.get("analyst_note", ""),
+                    key=f"case_note_{chosen_id}", height=90,
+                )
+            if st.button("Lưu kết quả rà soát", type="primary", key=f"save_review_{chosen_id}"):
+                if update_case_review(chosen_id, review_status, analyst_note):
+                    st.success("Đã lưu trạng thái và ghi chú rà soát.")
+                    st.rerun()
+                st.error("Không tìm thấy case để cập nhật.")
+        else:
+            st.info("Không có case khớp các bộ lọc hiện tại.")
+
 elif active_page == "Auto Monitor":
     st.subheader("Theo dõi email tự động")
     st.caption(
@@ -650,6 +804,7 @@ elif active_page == "Auto Monitor":
         if st.button("Xoa lich su", use_container_width=True):
             if MONITOR_LOG.exists():
                 MONITOR_LOG.unlink()
+            delete_cases_by_origin("Auto Monitor")
             st.session_state.total_checked = 0
             st.session_state.total_alerted = 0
             st.session_state.last_results = []

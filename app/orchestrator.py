@@ -133,6 +133,11 @@ def parse_uploaded_email(uploaded_file) -> Dict[str, Any]:
 
     message = BytesParser(policy=policy.default).parsebytes(raw_bytes)
     body = extract_text_body(message)
+    attachments = [
+        part.get_filename() or "(tệp đính kèm không có tên)"
+        for part in message.walk()
+        if part.get_content_disposition() == "attachment" or part.get_filename()
+    ]
     return {
         "filename": uploaded_file.name,
         "sender": message.get("From", "Khong ro"),
@@ -141,6 +146,7 @@ def parse_uploaded_email(uploaded_file) -> Dict[str, Any]:
         "date": message.get("Date", "Khong ro"),
         "body": body,
         "urls": extract_urls(body),
+        "attachments": attachments,
     }
 
 

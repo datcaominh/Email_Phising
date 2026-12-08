@@ -1,0 +1,32 @@
+{
+  "senders": [
+    "careercenter@hcmute.edu.vn",
+    "noreply@steampowered.com",
+    "noreply@email.openai.com",
+    "google-gemini-noreply@google.com",
+    "info@info.vietcombank.com.vn",
+    "hello@tradingview.com",
+    "noreply@email.meta.com",
+    "googleplay-noreply@google.com",
+    "mathe02@i-marketing.vn",
+    "noreplyitinerary@vietjetair.com",
+    "noreply@whatsnew.sider.ai",
+    "khachhangocb@ocb.com.vn",
+    "noreply@vnticketonline.vn",
+    "no-reply@accounts.google.com",
+    "campus@w3schools.com",
+    "sendpass@revolt.vn",
+    "sendpass2@revolt.vn",
+    "haitiduong@gmail.com",
+    "vcbdigibank@info.vietcombank.com.vn",
+    "noreply@github.com",
+    "welcome@overleaf.com",
+    "google-noreply@google.com",
+    "trachungchi@10education.edu.vn",
+    "noreply@trickcalcontacts.com",
+    "pnetlabs@gmail.com",
+    "noreply@discord.com"
+  ],
+  "policy_score": 5,
+  "note": "Exact sender addresses in this list receive the configured low risk score. Add one address per entry."
+}

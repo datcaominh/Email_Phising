@@ -269,16 +269,49 @@ def run_monitor_once(min_score: float) -> tuple[int, int]:
     alerted = sum(1 for r in results if r.get("notified"))
     st.session_state.total_checked += checked
     st.session_state.total_alerted += alerted
-    st.session_state.last_results = results
+    # Keep the last case visible during later polling cycles that find no new mail.
+    if results:
+        st.session_state.last_results = results
     for r in results:
+        email_data = r["email_data"]
+        ml_result = r["ml_result"]
         append_monitor_history({
             "timestamp": datetime.now().isoformat(),
-            "subject": r["email_data"].get("subject", "")[:80],
-            "sender": r["email_data"].get("sender", ""),
-            "score": r["ml_result"].get("score", 0),
+            "subject": email_data.get("subject", "")[:80],
+            "sender": email_data.get("sender", ""),
+            "score": ml_result.get("score", 0),
             "notified": r.get("notified", False),
+            # Save case metadata for the detail panel, but never persist email body.
+            "case_details": {
+                "date": email_data.get("date", ""),
+                "urls": email_data.get("urls", []),
+                "source": ml_result.get("source", ""),
+                "signals": ml_result.get("signals", {}),
+            },
         })
     return checked, alerted
+
+
+@st.fragment(run_every=5)
+def auto_monitor_tick() -> None:
+    """Poll Auto Monitor without reloading the browser or resetting page state."""
+    if (
+        st.session_state.get("active_page") != "Auto Monitor"
+        or not st.session_state.get("monitor_running", False)
+    ):
+        return
+
+    now = time.time()
+    last = st.session_state.get("monitor_last_check", 0)
+    interval = st.session_state.get("interval", 30)
+    if now - last < interval:
+        return
+
+    # Store the timestamp before polling so a rerun cannot start a second scan.
+    st.session_state.monitor_last_check = now
+    with st.spinner(f"Đang kiểm tra email mới (mỗi {interval} giây)..."):
+        run_monitor_once(st.session_state.get("min_score", 60))
+    st.rerun(scope="app")
 
 
 def monitor_loop(min_score: float, interval: int):
@@ -574,27 +607,16 @@ elif active_page == "Phân tích email":
             st.rerun()
 elif active_page == "Auto Monitor":
     st.subheader("Theo dõi email tự động")
-    st.caption("Lấy email từ Gmail, phân tích phishing và gửi cảnh báo Telegram.")
-
-    if st.session_state.monitor_running:
-        now = time.time()
-        last = st.session_state.get("monitor_last_check", 0)
-        interval = st.session_state.get("interval", 30)
-        if now - last >= interval:
-            st.session_state.monitor_last_check = now
-            with st.spinner(f"Dang kiem tra... (moi {interval}s)"):
-                run_monitor_once(st.session_state.get("min_score", 60))
-            st.rerun()
+    st.caption(
+        "Theo dõi email mới qua Gmail IMAP; thư đã có trong Inbox trước mốc khởi tạo "
+        "sẽ không bị quét lại."
+    )
+    auto_monitor_tick()
 
     sc1, sc2, sc3 = st.columns([2, 1, 1])
     with sc1:
         if st.session_state.monitor_running:
             st.success("Trang thai: DANG CHAY")
-            interval_val = st.session_state.get("interval", 30)
-            st.components.v1.html(
-                f"<script>setTimeout(function(){{window.parent.location.reload()}}, {interval_val * 1000})</script>",
-                height=0,
-            )
         else:
             st.error("Trang thai: DA DUNG")
     with sc2:
@@ -630,6 +652,7 @@ elif active_page == "Auto Monitor":
                 MONITOR_LOG.unlink()
             st.session_state.total_checked = 0
             st.session_state.total_alerted = 0
+            st.session_state.last_results = []
             st.rerun()
 
     with cc2:
@@ -660,10 +683,33 @@ elif active_page == "Auto Monitor":
             })
         st.dataframe(rows, use_container_width=True, height=400)
 
-    if st.session_state.last_results:
+    details_results = st.session_state.last_results[:5]
+    if not details_results:
+        latest_case = next(
+            (entry for entry in reversed(history) if entry.get("case_details")),
+            None,
+        )
+        if latest_case:
+            saved_details = latest_case["case_details"]
+            details_results = [{
+                "email_data": {
+                    "subject": latest_case.get("subject", ""),
+                    "sender": latest_case.get("sender", ""),
+                    "date": saved_details.get("date", ""),
+                    "urls": saved_details.get("urls", []),
+                },
+                "ml_result": {
+                    "score": latest_case.get("score", 0),
+                    "source": saved_details.get("source", ""),
+                    "signals": saved_details.get("signals", {}),
+                },
+                "notified": latest_case.get("notified", False),
+            }]
+
+    if details_results:
         st.divider()
-        st.subheader("Ket qua moi nhat")
-        for r in st.session_state.last_results[:5]:
+        st.subheader("Chi tiết case gần nhất")
+        for r in details_results:
             ed = r["email_data"]
             ml = r["ml_result"]
             sc = ml.get("score", 0)
@@ -674,8 +720,15 @@ elif active_page == "Auto Monitor":
                     st.write(f"**Ngay:** {ed.get('date', '')}")
                     st.write(f"**Gui TB:** {'Co' if r.get('notified') else 'Khong'}")
                 with c2:
-                    st.write(f"**Diem ML:** {sc}%")
+                    st.write(f"**Điểm rủi ro cuối:** {sc}%")
                     st.write(f"**Nguon:** {ml.get('source', '')}")
+                    signals = ml.get("signals") or {}
+                    if signals.get("low_information_override"):
+                        st.caption(
+                            f"Điểm ML ban đầu {signals.get('model_score', '—')}%; "
+                            "email ngắn, không có URL, từ khóa cảnh báo hoặc tệp đính kèm "
+                            "nên hệ thống không kết luận phishing chỉ từ điểm ML."
+                        )
                     urls = ed.get("urls", [])
                     if urls:
                         st.write(f"**URLs:** {len(urls)}")

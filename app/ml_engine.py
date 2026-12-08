@@ -189,15 +189,56 @@ def predict_phishing(email_data: Dict[str, Any], model_path: Path | None = None)
     model_probability = float(probabilities[phishing_class_index] * 100)
     heuristic_result = heuristic_score(text, email_data.get("urls") or [])
     heuristic_probability = float(heuristic_result["score"])
+    content_only = " ".join(
+        str(email_data.get(field, "") or "").strip()
+        for field in ("subject", "body")
+    ).strip()
+    content_tokens = re.findall(r"[^\W_]+", content_only, flags=re.UNICODE)
+    unique_token_ratio = (
+        len({token.casefold() for token in content_tokens}) / len(content_tokens)
+        if content_tokens
+        else 0.0
+    )
+    compact_content = re.sub(r"[^\w]", "", content_only, flags=re.UNICODE).casefold()
+    repeated_unit = bool(
+        len(compact_content) >= 30
+        and len(compact_content) <= 5000
+        and re.fullmatch(r"(.{3,32})\1{2,}", compact_content)
+    )
+    repetitive_content = repeated_unit or (
+        len(content_tokens) >= 4 and unique_token_ratio <= 0.35
+    )
+    heuristic_signals = heuristic_result.get("signals", {})
+    has_attachments = bool(
+        email_data.get("attachments")
+        or email_data.get("attachment_names")
+        or email_data.get("has_attachment")
+    )
+    short_content = len(content_only) <= 120 and len(content_tokens) <= 12
+    low_information_email = (
+        (short_content or repetitive_content)
+        and not (email_data.get("urls") or [])
+        and not re.search(r"https?://|www\.", content_only, flags=re.I)
+        and not heuristic_signals.get("matched_keywords")
+        and not has_attachments
+    )
 
     # Guardrail hybrid: neu model hoc theo dataset cu nhung email co dau hieu
     # credential/urgency/URL ro rang, heuristic duoc phep nang diem rui ro.
     final_probability = max(model_probability, heuristic_probability)
+    if low_information_email:
+        # Sparse, very short messages can receive overconfident ML scores despite
+        # having no actionable phishing evidence. Keep the conservative baseline.
+        final_probability = heuristic_probability
 
     result = {
         "score": round(final_probability, 2),
         "label": int(final_probability >= 60),
-        "source": f"{MODEL_LABELS.get(selected_key, selected_key)}+heuristic_guardrails",
+        "source": (
+            f"{MODEL_LABELS.get(selected_key, selected_key)}+low_evidence_filter"
+            if low_information_email
+            else f"{MODEL_LABELS.get(selected_key, selected_key)}+heuristic_guardrails"
+        ),
         "signals": {
             "model_path": str(model_path),
             "model": selected_key,
@@ -205,6 +246,9 @@ def predict_phishing(email_data: Dict[str, Any], model_path: Path | None = None)
             "model_score": round(model_probability, 2),
             "heuristic_score": round(heuristic_probability, 2),
             "heuristic_signals": heuristic_result.get("signals", {}),
+            "low_information_override": low_information_email,
+            "content_token_count": len(content_tokens),
+            "repetitive_content": repetitive_content,
         },
     }
     return _apply_trusted_sender_policy(result, email_data)

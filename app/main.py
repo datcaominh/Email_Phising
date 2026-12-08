@@ -278,6 +278,35 @@ def render_evidence_panel(email_data: Dict[str, Any], ml_result: Dict[str, Any])
         st.caption("Các dấu hiệu được quan sát trong email; đây không phải lời giải thích trọng số nội bộ của mọi loại model.")
 
 
+def analyze_uploaded_batch(uploaded_files: List[Any]) -> tuple[List[Dict[str, Any]], List[Dict[str, str]]]:
+    """Parse and score a selected batch while loading its model artifact once."""
+    active_key = get_active_model_key()
+    model_path = MODEL_FILES[active_key]
+    batch_model = load_model(model_path)
+    batch_results: List[Dict[str, Any]] = []
+    batch_errors: List[Dict[str, str]] = []
+    progress = st.progress(0, text="Đang chuẩn bị phân tích...")
+    for index, uploaded_file in enumerate(uploaded_files, start=1):
+        try:
+            email_data = parse_uploaded_email(uploaded_file)
+            ml_result = predict_phishing(
+                email_data,
+                model_path=model_path,
+                model_override=batch_model,
+            )
+            case_id = save_case(email_data, ml_result, origin="Phân tích hàng loạt")
+            batch_results.append({
+                "filename": uploaded_file.name,
+                "email_data": email_data,
+                "ml_result": ml_result,
+                "case_id": case_id,
+            })
+        except Exception as exc:
+            batch_errors.append({"filename": uploaded_file.name, "error": str(exc)})
+        progress.progress(index / len(uploaded_files), text=f"Đã xử lý {index}/{len(uploaded_files)} email")
+    return batch_results, batch_errors
+
+
 def render_pipeline_logs(result: Dict[str, Any]) -> None:
     logs = result.get("pipeline_logs") or []
     if not logs:
@@ -572,31 +601,48 @@ elif active_page == "Phân tích email":
 
     with left_col:
         st.subheader("Email đầu vào và mức rủi ro")
-        uploaded_file = st.file_uploader("Keo tha hoac chon file .eml/.txt", type=["eml", "txt"])
-
-        if uploaded_file and uploaded_file.name != st.session_state.uploaded_filename:
+        uploaded_files = st.file_uploader(
+            "Kéo thả hoặc chọn email .eml/.txt",
+            type=["eml", "txt"],
+            accept_multiple_files=True,
+            key="manual_email_uploader",
+        )
+        selection_signature = tuple((item.name, item.size) for item in uploaded_files)
+        if selection_signature != st.session_state.uploaded_filename:
             st.session_state.pipeline_result = None
             st.session_state.messages = []
-            st.session_state.uploaded_filename = uploaded_file.name
+            st.session_state.batch_results = []
+            st.session_state.batch_errors = []
+            st.session_state.uploaded_filename = selection_signature
 
-        if st.button("Chay Multi-agent Pipeline", type="primary", use_container_width=True):
-            if not uploaded_file:
+        button_label = "Chạy phân tích email" if len(uploaded_files) < 2 else f"Phân tích {len(uploaded_files)} email"
+        if st.button(button_label, type="primary", use_container_width=True):
+            if not uploaded_files:
                 st.error("Vui long upload email truoc khi phan tich.")
-            elif not llm_api_key:
+            elif len(uploaded_files) == 1 and not llm_api_key:
                 st.error("Vui lòng cấu hình API key trong mục Cấu hình LLM.")
-            else:
-                with st.spinner("Dang chay Parse -> ML -> LLM -> Alert..."):
+            elif len(uploaded_files) == 1:
+                uploaded_file = uploaded_files[0]
+                with st.spinner("Đang chạy Parse → ML → LLM → Alert..."):
                     result = run_pipeline(uploaded_file, api_key=llm_api_key, model_name=llm_model)
                 result["case_id"] = save_case(
                     result["email_data"], result["ml_result"], origin="Phân tích thủ công"
                 )
                 st.session_state.pipeline_result = result
+                st.session_state.batch_results = []
+                st.session_state.batch_errors = []
                 st.session_state.messages = [{"role": "assistant", "content": result["llm_analysis"]}]
-                st.success("Pipeline da hoan tat.")
+                st.success("Phân tích email hoàn tất.")
+                st.rerun()
+            else:
+                with st.spinner(f"Đang phân tích {len(uploaded_files)} email..."):
+                    batch_results, batch_errors = analyze_uploaded_batch(uploaded_files)
+                st.session_state.batch_results = batch_results
+                st.session_state.batch_errors = batch_errors
                 st.rerun()
 
         result = st.session_state.pipeline_result
-        if result:
+        if len(uploaded_files) == 1 and result:
             email_data = result["email_data"]
             ml_result = result["ml_result"]
             show_risk(float(ml_result.get("score", 0)))
@@ -640,109 +686,79 @@ elif active_page == "Phân tích email":
                     disabled=True,
                     label_visibility="collapsed",
                 )
-        else:
+        elif len(uploaded_files) == 0:
             st.info("Upload email va chay pipeline de xem diem ML, URL va alert.")
-
-    with right_col:
-        st.subheader("Phân tích viên AI")
-        if result:
-            score = max(0, min(int(float(result["ml_result"].get("score", 0))), 100))
-            verdict = "PHISHING" if score >= 60 else "NOT PHISHING"
-            st.caption(f"Kết luận AI được ràng buộc theo kết quả hệ thống: **{verdict} · {score}%**. Phần dưới giải thích bằng chứng và khuyến nghị.")
-        if not st.session_state.messages:
-            with st.chat_message("assistant"):
-                st.markdown("Hay upload email va bam **Chay Multi-agent Pipeline** de tao bao cao dau tien.")
-        for message in st.session_state.messages:
-            with st.chat_message(message["role"]):
-                st.markdown(message["content"])
-        prompt = st.chat_input("Hoi them ve email, URL, bang chung hoac huong xu ly...")
-        if prompt:
-            if not st.session_state.pipeline_result:
-                st.warning("Can chay pipeline truoc khi chat voi tac nhan AI.")
-                st.stop()
-            st.session_state.messages.append({"role": "user", "content": prompt})
-            with st.chat_message("user"):
-                st.markdown(prompt)
-            with st.chat_message("assistant"):
-                with st.spinner("Agent dang suy luan tren context email..."):
-                    result = st.session_state.pipeline_result
-                    answer = continue_chat(result["email_data"], result["ml_result"], st.session_state.messages, api_key=llm_api_key, model_name=llm_model)
-                st.markdown(answer)
-            st.session_state.messages.append({"role": "assistant", "content": answer})
-            st.rerun()
-
-    st.divider()
-    st.subheader("Phân tích hàng loạt email")
-    st.caption("Tải nhiều file .eml để đọc header và chấm điểm bằng model đang chọn. Chế độ này không gọi LLM riêng cho từng thư.")
-    batch_files = st.file_uploader(
-        "Chọn một hoặc nhiều email .eml",
-        type=["eml"],
-        accept_multiple_files=True,
-        key="batch_eml_uploader",
-    )
-    if st.button("Phân tích các email đã chọn", type="primary", key="run_batch_analysis"):
-        if not batch_files:
-            st.warning("Hãy chọn ít nhất một file .eml.")
-        else:
-            active_key = get_active_model_key()
-            model_path = MODEL_FILES[active_key]
-            batch_model = load_model(model_path)
-            batch_results = []
-            batch_errors = []
-            progress = st.progress(0, text="Đang chuẩn bị phân tích...")
-            for index, uploaded_eml in enumerate(batch_files, start=1):
-                try:
-                    email_data = parse_uploaded_email(uploaded_eml)
-                    ml_result = predict_phishing(
-                        email_data,
-                        model_path=model_path,
-                        model_override=batch_model,
-                    )
-                    case_id = save_case(
-                        email_data, ml_result, origin="Phân tích hàng loạt"
-                    )
-                    batch_results.append({
-                        "filename": uploaded_eml.name,
-                        "email_data": email_data,
-                        "ml_result": ml_result,
-                        "case_id": case_id,
-                    })
-                except Exception as exc:
-                    batch_errors.append({"filename": uploaded_eml.name, "error": str(exc)})
-                progress.progress(index / len(batch_files), text=f"Đã xử lý {index}/{len(batch_files)} email")
-            st.session_state.batch_results = batch_results
-            st.session_state.batch_errors = batch_errors
-            st.rerun()
+        elif len(uploaded_files) >= 2:
+            st.info(f"Đã chọn {len(uploaded_files)} email. Bấm nút phía trên để phân tích cả danh sách.")
 
     batch_results = st.session_state.batch_results
     batch_errors = st.session_state.batch_errors
-    if batch_errors:
-        with st.expander(f"File không phân tích được · {len(batch_errors)}"):
-            for error in batch_errors:
-                st.warning(f"{error['filename']}: {error['error']}")
-    if batch_results:
-        st.success(f"Đã phân tích {len(batch_results)} email; kết quả cũng được lưu trong Trung tâm xử lý email.")
-        st.dataframe([
-            {
-                "Tệp": item["filename"],
-                "Tiêu đề": item["email_data"].get("subject", ""),
-                "Người gửi": item["email_data"].get("sender", ""),
-                "Điểm": f"{float(item['ml_result'].get('score', 0)):.2f}%",
-                "Kết luận": "Phishing" if float(item["ml_result"].get("score", 0)) >= 60 else "Email hợp lệ",
-            }
-            for item in batch_results
-        ], use_container_width=True, hide_index=True)
-        batch_by_id = {item["case_id"]: item for item in batch_results}
-        selected_batch_id = st.selectbox(
-            "Xem chi tiết email",
-            list(batch_by_id),
-            format_func=lambda case_id: batch_by_id[case_id]["filename"],
-            key="selected_batch_case",
-        )
-        selected_batch = batch_by_id[selected_batch_id]
-        show_risk(float(selected_batch["ml_result"].get("score", 0)))
-        st.write(f"**Người gửi:** {selected_batch['email_data'].get('sender', 'Không rõ')} · **Tiêu đề:** {selected_batch['email_data'].get('subject', 'Không có tiêu đề')}")
-        render_evidence_panel(selected_batch["email_data"], selected_batch["ml_result"])
+    with right_col:
+        if len(uploaded_files) == 1:
+            st.subheader("Phân tích viên AI")
+            if result:
+                score = max(0, min(int(float(result["ml_result"].get("score", 0))), 100))
+                verdict = "PHISHING" if score >= 60 else "NOT PHISHING"
+                st.caption(f"Kết luận AI được ràng buộc theo kết quả hệ thống: **{verdict} · {score}%**. Phần dưới giải thích bằng chứng và khuyến nghị.")
+            if not st.session_state.messages:
+                with st.chat_message("assistant"):
+                    st.markdown("Chạy phân tích email để nhận báo cáo và trao đổi với trợ lý AI.")
+            for message in st.session_state.messages:
+                with st.chat_message(message["role"]):
+                    st.markdown(message["content"])
+            prompt = st.chat_input("Hỏi thêm về email, URL, bằng chứng hoặc hướng xử lý...")
+            if prompt:
+                if not st.session_state.pipeline_result:
+                    st.warning("Cần chạy pipeline trước khi chat với tác nhân AI.")
+                    st.stop()
+                st.session_state.messages.append({"role": "user", "content": prompt})
+                with st.chat_message("user"):
+                    st.markdown(prompt)
+                with st.chat_message("assistant"):
+                    with st.spinner("Agent đang phân tích context email..."):
+                        result = st.session_state.pipeline_result
+                        answer = continue_chat(result["email_data"], result["ml_result"], st.session_state.messages, api_key=llm_api_key, model_name=llm_model)
+                    st.markdown(answer)
+                st.session_state.messages.append({"role": "assistant", "content": answer})
+                st.rerun()
+        elif len(uploaded_files) >= 2:
+            st.subheader("Kết quả chấm điểm")
+            st.caption("Chế độ nhiều email dùng model ML đang chọn; phần phân tích LLM chỉ chạy khi tải một email.")
+            if not batch_results:
+                st.info("Bấm nút phân tích để xem kết quả của các email đã chọn.")
+        else:
+            st.subheader("Phân tích viên AI")
+            st.info("Chọn một email để chạy phân tích đầy đủ bằng ML và LLM.")
+
+    if len(uploaded_files) >= 2:
+        if batch_errors:
+            with st.expander(f"File không phân tích được · {len(batch_errors)}"):
+                for error in batch_errors:
+                    st.warning(f"{error['filename']}: {error['error']}")
+        if batch_results:
+            st.divider()
+            st.success(f"Đã phân tích {len(batch_results)} email; kết quả đã lưu trong Trung tâm xử lý email.")
+            st.dataframe([
+                {
+                    "Tệp": item["filename"],
+                    "Tiêu đề": item["email_data"].get("subject", ""),
+                    "Người gửi": item["email_data"].get("sender", ""),
+                    "Điểm": f"{float(item['ml_result'].get('score', 0)):.2f}%",
+                    "Kết luận": "Phishing" if float(item["ml_result"].get("score", 0)) >= 60 else "Email hợp lệ",
+                }
+                for item in batch_results
+            ], use_container_width=True, hide_index=True)
+            batch_by_id = {item["case_id"]: item for item in batch_results}
+            selected_batch_id = st.selectbox(
+                "Xem chi tiết email",
+                list(batch_by_id),
+                format_func=lambda case_id: batch_by_id[case_id]["filename"],
+                key="selected_batch_case",
+            )
+            selected_batch = batch_by_id[selected_batch_id]
+            show_risk(float(selected_batch["ml_result"].get("score", 0)))
+            st.write(f"**Người gửi:** {selected_batch['email_data'].get('sender', 'Không rõ')} · **Tiêu đề:** {selected_batch['email_data'].get('subject', 'Không có tiêu đề')}")
+            render_evidence_panel(selected_batch["email_data"], selected_batch["ml_result"])
 
 elif active_page == "Trung tâm xử lý email":
     st.caption("Phản hồi rà soát được lưu để theo dõi; hệ thống chưa tự động dùng phản hồi để huấn luyện lại model.")

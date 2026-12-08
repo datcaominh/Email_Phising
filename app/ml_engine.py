@@ -161,7 +161,15 @@ def heuristic_score(text: str, urls: Iterable[str]) -> Dict[str, Any]:
     }
 
 
-def predict_phishing(email_data: Dict[str, Any], model_path: Path | None = None) -> Dict[str, Any]:
+_MODEL_NOT_PROVIDED = object()
+
+
+def predict_phishing(
+    email_data: Dict[str, Any],
+    model_path: Path | None = None,
+    *,
+    model_override: Any = _MODEL_NOT_PROVIDED,
+) -> Dict[str, Any]:
     """Predict with the selected saved model and apply the shared heuristic guardrail."""
     text = build_text_features(email_data)
     if model_path is None:
@@ -169,7 +177,7 @@ def predict_phishing(email_data: Dict[str, Any], model_path: Path | None = None)
         model_path = MODEL_FILES[selected_key]
     else:
         selected_key = next((key for key, path in MODEL_FILES.items() if path == model_path), "rf")
-    model = load_model(model_path)
+    model = load_model(model_path) if model_override is _MODEL_NOT_PROVIDED else model_override
 
     if model is None:
         result = heuristic_score(text, email_data.get("urls") or [])

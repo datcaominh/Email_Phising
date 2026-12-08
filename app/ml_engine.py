@@ -110,6 +110,24 @@ SUSPICIOUS_KEYWORDS = [
     "tai khoan",
     "tài khoản",
 ]
+HIGH_RISK_KEYWORDS = {
+    "urgent",
+    "verify",
+    "password",
+    "login",
+    "suspended",
+    "wire transfer",
+    "gift card",
+    "reset",
+    "security alert",
+    "khẩn cấp",
+    "xac minh",
+    "xác minh",
+    "mat khau",
+    "mật khẩu",
+    "dang nhap",
+    "đăng nhập",
+}
 
 
 def build_text_features(email_data: Dict[str, Any]) -> str:
@@ -134,8 +152,13 @@ def heuristic_score(text: str, urls: Iterable[str]) -> Dict[str, Any]:
 
     Day khong phai model thay the training, chi giup giao dien demo duoc ngay.
     """
-    lower_text = text.lower()
-    matched_keywords = [kw for kw in SUSPICIOUS_KEYWORDS if kw in lower_text]
+    lower_text = text.casefold()
+    matched_keywords = [
+        kw for kw in SUSPICIOUS_KEYWORDS
+        if re.search(r"(?<!\w)" + re.escape(kw) + r"(?!\w)", lower_text)
+    ]
+    high_risk_keywords = [kw for kw in matched_keywords if kw in HIGH_RISK_KEYWORDS]
+    contextual_keywords = [kw for kw in matched_keywords if kw not in HIGH_RISK_KEYWORDS]
     url_list = list(urls or [])
     suspicious_url_count = sum(
         1
@@ -143,11 +166,19 @@ def heuristic_score(text: str, urls: Iterable[str]) -> Dict[str, Any]:
         if re.search(r"(@|bit\.ly|tinyurl|login|verify|secure|account|\.ru|\.zip)", url, re.I)
     )
 
-    score = 8
-    score += min(len(matched_keywords) * 8, 48)
-    score += min(len(url_list) * 8, 24)
-    score += min(suspicious_url_count * 15, 30)
-    score = max(0, min(score, 95))
+    base_score = 5
+    high_risk_keyword_score = min(len(high_risk_keywords) * 4, 20)
+    contextual_keyword_score = min(len(contextual_keywords) * 2, 12)
+    url_score = min(len(url_list) * 4, 12)
+    suspicious_url_score = min(suspicious_url_count * 15, 30)
+    score = min(
+        base_score
+        + high_risk_keyword_score
+        + contextual_keyword_score
+        + url_score
+        + suspicious_url_score,
+        80,
+    )
 
     return {
         "score": float(score),
@@ -155,8 +186,17 @@ def heuristic_score(text: str, urls: Iterable[str]) -> Dict[str, Any]:
         "source": "heuristic_fallback",
         "signals": {
             "matched_keywords": matched_keywords[:10],
+            "high_risk_keywords": high_risk_keywords[:10],
+            "contextual_keywords": contextual_keywords[:10],
             "url_count": len(url_list),
             "suspicious_url_count": suspicious_url_count,
+            "score_components": {
+                "base": base_score,
+                "high_risk_keywords": high_risk_keyword_score,
+                "contextual_keywords": contextual_keyword_score,
+                "urls": url_score,
+                "suspicious_urls": suspicious_url_score,
+            },
         },
     }
 

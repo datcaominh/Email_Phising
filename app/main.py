@@ -252,12 +252,15 @@ def render_evidence_panel(email_data: Dict[str, Any], ml_result: Dict[str, Any])
 
     urls = email_data.get("urls") or []
     attachments = email_data.get("attachments") or []
-    keywords = heuristic.get("matched_keywords") or []
+    high_risk_keywords = heuristic.get("high_risk_keywords") or []
+    contextual_keywords = heuristic.get("contextual_keywords") or []
+    score_parts = heuristic.get("score_components") or {}
     evidence_rows = [
-        {"Dấu hiệu": "URL trong email", "Quan sát": len(urls), "Chi tiết": ", ".join(map(str, urls[:3])) or "Không phát hiện"},
-        {"Dấu hiệu": "URL đáng ngờ", "Quan sát": heuristic.get("suspicious_url_count", 0), "Chi tiết": "Theo bộ kiểm tra heuristic"},
-        {"Dấu hiệu": "Từ khóa cảnh báo", "Quan sát": len(keywords), "Chi tiết": ", ".join(map(str, keywords[:8])) or "Không phát hiện"},
-        {"Dấu hiệu": "Tệp đính kèm", "Quan sát": len(attachments), "Chi tiết": ", ".join(map(str, attachments[:5])) or "Không phát hiện"},
+        {"Dấu hiệu": "URL trong email", "Quan sát": len(urls), "Chi tiết": f"{', '.join(map(str, urls[:3])) or 'Không phát hiện'} · +{score_parts.get('urls', 0)} điểm"},
+        {"Dấu hiệu": "URL đáng ngờ", "Quan sát": heuristic.get("suspicious_url_count", 0), "Chi tiết": f"Theo bộ kiểm tra URL · +{score_parts.get('suspicious_urls', 0)} điểm"},
+        {"Dấu hiệu": "Từ khóa rủi ro cao", "Quan sát": len(high_risk_keywords), "Chi tiết": f"{', '.join(map(str, high_risk_keywords[:8])) or 'Không phát hiện'} · +{score_parts.get('high_risk_keywords', 0)} điểm"},
+        {"Dấu hiệu": "Từ khóa ngữ cảnh", "Quan sát": len(contextual_keywords), "Chi tiết": f"{', '.join(map(str, contextual_keywords[:8])) or 'Không phát hiện'} · +{score_parts.get('contextual_keywords', 0)} điểm"},
+        {"Dấu hiệu": "Tệp đính kèm", "Quan sát": len(attachments), "Chi tiết": f"{', '.join(map(str, attachments[:5])) or 'Không phát hiện'} · chỉ ghi nhận"},
     ]
     with st.expander("Bằng chứng và cách hình thành điểm rủi ro", expanded=True):
         st.caption(f"Nguồn: {ml_result.get('source', 'Không rõ')} · Ngưỡng kết luận: 60%")
